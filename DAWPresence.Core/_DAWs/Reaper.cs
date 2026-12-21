@@ -12,6 +12,10 @@ public class Reaper : Daw
         new(@"^(?<project>.+?)\s+[-\u2013\u2014]\s+REAPER\s+v\d",
             RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static readonly Regex TabCounterRegex =
+        new(@"\s*\[[^\[\]]*\d+\s*/\s*\d+[^\[\]]*\]\s*$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     [SetsRequiredMembers]
     public Reaper()
     {
@@ -27,7 +31,10 @@ public class Reaper : Daw
     {
         if (string.IsNullOrWhiteSpace(title)) return "";
         var match = TitleRegex.Match(title);
-        return match.Success ? match.Groups["project"].Value.Trim() : "";
+        if (!match.Success) return "";
+
+        var project = TabCounterRegex.Replace(match.Groups["project"].Value, "").Trim();
+        return project;
     }
 
     public override string GetProjectNameFromProcessWindow()
