@@ -1,0 +1,204 @@
+import AppKit
+import Foundation
+import Darwin
+
+final class DiscordConnection {
+    private var fd: Int32 = -1
+    private let clientID = "1053779878916395048"
+
+    func closeConnection() {
+        if fd >= 0 { Darwin.close(fd) }
+        fd = -1
+    }
+
+    private func writeAll(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return true }
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.write(fd, base.advanced(by: offset), bytes.count - offset)
+                if count <= 0 { return false }
+                offset += count
+            }
+            return true
+        }
+    }
+
+    private func readAll(_ size: Int) -> Data? {
+        var data = Data(count: size)
+        let ok = data.withUnsafeMutableBytes { bytes in
+            guard let base = bytes.baseAddress else { return true }
+            var offset = 0
+            while offset < size {
+                let count = Darwin.read(fd, base.advanced(by: offset), size - offset)
+                if count <= 0 { return false }
+                offset += count
+            }
+            return true
+        }
+        return ok ? data : nil
+    }
+
+    private func send(_ opcode: UInt32, _ payload: [String: Any]) -> Bool {
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+        var op = opcode.littleEndian
+        var length = UInt32(body.count).littleEndian
+        var frame = Data(bytes: &op, count: 4)
+        frame.append(Data(bytes: &length, count: 4))
+        frame.append(body)
+        return writeAll(frame)
+    }
+
+    private func receive() -> [String: Any]? {
+        guard let header = readAll(8) else { return nil }
+        let length = header[4..<8].enumerated().reduce(0) { $0 | (Int($1.element) << (8 * $1.offset)) }
+        guard length <= 1_000_000, let data = readAll(length),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return json
+    }
+
+    private func connect() -> Bool {
+        for index in 0...9 {
+            let path = NSTemporaryDirectory() + "discord-ipc-\(index)"
+            let socketFD = socket(AF_UNIX, SOCK_STREAM, 0)
+            if socketFD < 0 { continue }
+            var timeout = timeval(tv_sec: 1, tv_usec: 0)
+            setsockopt(socketFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(socketFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            let pathBytes = Array(path.utf8CString)
+            guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+                Darwin.close(socketFD)
+                continue
+            }
+            withUnsafeMutableBytes(of: &address.sun_path) { dest in
+                for (i, byte) in pathBytes.enumerated() { dest[i] = UInt8(bitPattern: byte) }
+            }
+            let result = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(socketFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard result == 0 else { Darwin.close(socketFD); continue }
+            fd = socketFD
+            if send(0, ["v": 1, "client_id": clientID]),
+               let response = receive(), response["evt"] as? String == "READY" { return true }
+            closeConnection()
+        }
+        return false
+    }
+
+    func update(start: Date?, showTimer: Bool) -> Bool {
+        if fd < 0 && !connect() { return false }
+        var activity: Any = NSNull()
+        if let start {
+            var value: [String: Any] = [
+                "details": "Making music",
+                "assets": ["large_image": "fl", "large_text": "FL Studio"]
+            ]
+            if showTimer { value["timestamps"] = ["start": Int(start.timeIntervalSince1970)] }
+            activity = value
+        }
+        let nonce = UUID().uuidString
+        guard send(1, ["cmd": "SET_ACTIVITY", "args": ["pid": ProcessInfo.processInfo.processIdentifier, "activity": activity], "nonce": nonce]) else {
+            closeConnection()
+            return false
+        }
+        // Discord can deliver events between command responses.
+        for _ in 0..<5 {
+            guard let response = receive() else { closeConnection(); return false }
+            if response["nonce"] as? String == nonce {
+                if response["evt"] as? String == "ERROR" { closeConnection(); return false }
+                return true
+            }
+        }
+        closeConnection()
+        return false
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let discord = DiscordConnection()
+    var currentPID: pid_t?
+    var sessionStart: Date?
+    var paused = UserDefaults.standard.bool(forKey: "paused")
+    var showTimer = UserDefaults.standard.object(forKey: "showTimer") as? Bool ?? true
+    var connected = false
+    var lastActivity = ""
+    var timer: Timer?
+    var lastUpdate = Date.distantPast
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        signal(SIGPIPE, SIG_IGN)
+        status.button?.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: "DAWPresence")
+        refresh()
+        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
+    }
+
+    func refresh() {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.image-line.flstudio").first
+        if running?.processIdentifier != currentPID {
+            currentPID = running?.processIdentifier
+            sessionStart = running.map { $0.launchDate ?? Date() }
+            lastActivity = ""
+        }
+        let start = paused ? nil : sessionStart
+        let key = "\(start?.timeIntervalSince1970 ?? 0)-\(showTimer)"
+        if key != lastActivity || !connected || Date().timeIntervalSince(lastUpdate) >= 15 {
+            connected = discord.update(start: start, showTimer: showTimer)
+            lastActivity = connected ? key : ""
+            lastUpdate = Date()
+        }
+        rebuildMenu()
+    }
+
+    func rebuildMenu() {
+        let menu = NSMenu()
+        let state = paused ? "Sharing paused" : (sessionStart == nil ? "Waiting for FL Studio" : (connected ? "Sharing FL Studio" : "Waiting for Discord"))
+        let info = NSMenuItem(title: state, action: nil, keyEquivalent: "")
+        info.isEnabled = false
+        menu.addItem(info)
+        menu.addItem(.separator())
+        let pauseItem = NSMenuItem(title: paused ? "Resume Sharing" : "Pause Sharing", action: #selector(togglePause), keyEquivalent: "")
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+        let timerItem = NSMenuItem(title: "Show Elapsed Time", action: #selector(toggleTimer), keyEquivalent: "")
+        timerItem.target = self
+        timerItem.state = showTimer ? .on : .off
+        menu.addItem(timerItem)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "Quit DAWPresence", action: #selector(quitApp), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
+        status.menu = menu
+    }
+
+    @objc func togglePause() {
+        paused.toggle()
+        UserDefaults.standard.set(paused, forKey: "paused")
+        lastActivity = ""
+        refresh()
+    }
+
+    @objc func toggleTimer() {
+        showTimer.toggle()
+        UserDefaults.standard.set(showTimer, forKey: "showTimer")
+        lastActivity = ""
+        refresh()
+    }
+
+    @objc func quitApp() { NSApp.terminate(nil) }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        _ = discord.update(start: nil, showTimer: false)
+        discord.closeConnection()
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
