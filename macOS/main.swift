@@ -89,14 +89,15 @@ final class DiscordConnection {
         return false
     }
 
-    func update(start: Date?, showTimer: Bool) -> Bool {
+    func update(start: Date?, showTimer: Bool, details: String, state: String) -> Bool {
         if fd < 0 && !connect() { return false }
         var activity: Any = NSNull()
         if let start {
             var value: [String: Any] = [
-                "details": "Making music",
+                "details": details,
                 "assets": ["large_image": "fl", "large_text": "FL Studio"]
             ]
+            if !state.isEmpty { value["state"] = state }
             if showTimer { value["timestamps"] = ["start": Int(start.timeIntervalSince1970)] }
             activity = value
         }
@@ -129,12 +130,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastActivity = ""
     var timer: Timer?
     var lastUpdate = Date.distantPast
+    var details = UserDefaults.standard.string(forKey: "details") ?? "Making music"
+    var activityState = UserDefaults.standard.string(forKey: "activityState") ?? ""
+    var settingsWindow: NSWindow?
+    let detailsField = NSTextField()
+    let stateField = NSTextField()
+    let sharingCheckbox = NSButton(checkboxWithTitle: "Share activity", target: nil, action: nil)
+    let timerCheckbox = NSButton(checkboxWithTitle: "Show elapsed time", target: nil, action: nil)
+    let statusLabel = NSTextField(labelWithString: "")
+    let errorLabel = NSTextField(labelWithString: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
         status.button?.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: "DAWPresence")
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return false
     }
 
     func refresh() {
@@ -147,19 +162,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let start = paused ? nil : sessionStart
         let key = "\(start?.timeIntervalSince1970 ?? 0)-\(showTimer)"
         if key != lastActivity || !connected || Date().timeIntervalSince(lastUpdate) >= 15 {
-            connected = discord.update(start: start, showTimer: showTimer)
+            connected = discord.update(start: start, showTimer: showTimer, details: details, state: activityState)
             lastActivity = connected ? key : ""
             lastUpdate = Date()
         }
         rebuildMenu()
+        sharingCheckbox.state = paused ? .off : .on
+        timerCheckbox.state = showTimer ? .on : .off
+        statusLabel.stringValue = displayState
+    }
+
+    var displayState: String {
+        paused ? "Sharing paused" : (sessionStart == nil ? "Waiting for FL Studio" : (connected ? "Sharing FL Studio" : "Waiting for Discord"))
+    }
+
+    @objc func openSettings() {
+        if settingsWindow == nil { createSettingsWindow() }
+        detailsField.stringValue = details
+        stateField.stringValue = activityState
+        errorLabel.stringValue = ""
+        settingsWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func createSettingsWindow() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "DAWPresence Settings"
+        window.isReleasedWhenClosed = false
+        window.center()
+        func label(_ text: String, y: CGFloat) -> NSTextField {
+            let view = NSTextField(labelWithString: text)
+            view.frame = NSRect(x: 24, y: y, width: 372, height: 20)
+            return view
+        }
+        let heading = label("Discord activity", y: 278)
+        heading.font = .boldSystemFont(ofSize: 17)
+        statusLabel.frame = NSRect(x: 24, y: 251, width: 370, height: 20)
+        sharingCheckbox.frame = NSRect(x: 24, y: 218, width: 350, height: 22)
+        sharingCheckbox.target = self
+        sharingCheckbox.action = #selector(togglePause)
+        timerCheckbox.frame = NSRect(x: 24, y: 190, width: 350, height: 22)
+        timerCheckbox.target = self
+        timerCheckbox.action = #selector(toggleTimer)
+        detailsField.frame = NSRect(x: 24, y: 133, width: 372, height: 24)
+        stateField.frame = NSRect(x: 24, y: 76, width: 372, height: 24)
+        stateField.placeholderString = "Optional"
+        errorLabel.frame = NSRect(x: 24, y: 49, width: 372, height: 20)
+        errorLabel.textColor = .systemRed
+        errorLabel.font = .systemFont(ofSize: 11)
+        let save = NSButton(title: "Save Messages", target: self, action: #selector(saveMessages))
+        save.frame = NSRect(x: 258, y: 12, width: 138, height: 30)
+        for view in [heading, statusLabel, sharingCheckbox, timerCheckbox, label("Message", y: 159),
+                     detailsField, label("Second line", y: 102), stateField, errorLabel, save] {
+            window.contentView?.addSubview(view)
+        }
+        settingsWindow = window
+    }
+
+    @objc func saveMessages() {
+        let newDetails = detailsField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newState = stateField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        func valid(_ text: String) -> Bool {
+            (2...128).contains(text.utf16.count) && !text.contains(where: { $0.isNewline })
+        }
+        guard valid(newDetails), newState.isEmpty || valid(newState) else {
+            errorLabel.stringValue = "Each message must contain 2–128 characters."
+            return
+        }
+        details = newDetails
+        activityState = newState
+        UserDefaults.standard.set(details, forKey: "details")
+        UserDefaults.standard.set(activityState, forKey: "activityState")
+        detailsField.stringValue = details
+        stateField.stringValue = activityState
+        errorLabel.stringValue = ""
+        lastActivity = ""
+        refresh()
     }
 
     func rebuildMenu() {
         let menu = NSMenu()
-        let state = paused ? "Sharing paused" : (sessionStart == nil ? "Waiting for FL Studio" : (connected ? "Sharing FL Studio" : "Waiting for Discord"))
-        let info = NSMenuItem(title: state, action: nil, keyEquivalent: "")
+        let info = NSMenuItem(title: displayState, action: nil, keyEquivalent: "")
         info.isEnabled = false
         menu.addItem(info)
+        menu.addItem(.separator())
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
         menu.addItem(.separator())
         let pauseItem = NSMenuItem(title: paused ? "Resume Sharing" : "Pause Sharing", action: #selector(togglePause), keyEquivalent: "")
         pauseItem.target = self
@@ -192,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func quitApp() { NSApp.terminate(nil) }
 
     func applicationWillTerminate(_ notification: Notification) {
-        _ = discord.update(start: nil, showTimer: false)
+        _ = discord.update(start: nil, showTimer: false, details: details, state: activityState)
         discord.closeConnection()
     }
 }
