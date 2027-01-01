@@ -19,11 +19,23 @@
     {
       "layers" : [
         {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : "system-light"
+            }
+          ],
           "glass" : true,
           "image-name" : "waveform.svg",
           "name" : "Waveform"
         },
         {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : "system-light"
+            }
+          ],
           "glass" : true,
           "image-name" : "presence.svg",
           "name" : "Presence"
