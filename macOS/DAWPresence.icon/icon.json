@@ -1,0 +1,47 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "srgb:0.10000,0.10000,0.27000,1.00000",
+      "srgb:0.40000,0.20000,0.67000,1.00000"
+    ],
+    "orientation" : {
+      "start" : {
+        "x" : 0,
+        "y" : 1
+      },
+      "stop" : {
+        "x" : 1,
+        "y" : 0
+      }
+    }
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "waveform.svg",
+          "name" : "Waveform"
+        },
+        {
+          "glass" : true,
+          "image-name" : "presence.svg",
+          "name" : "Presence"
+        }
+      ],
+      "name" : "Signal",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.35
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.45
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

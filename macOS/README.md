@@ -14,13 +14,15 @@ The release is ad hoc signed and is not notarized, so macOS may block a download
 
 ## Build
 
-Install Xcode Command Line Tools, then run:
+Install Xcode 26 or later and select it with `xcode-select`, then run:
 
 ```sh
 cd macOS
 ./build-dmg.sh
 open build/DAWPresence-macOS.dmg
 ```
+
+The editable icon lives in `DAWPresence.icon`, with its SVG layers in the bundle. The build compiles it into a Liquid Glass asset and a fallback icon for older macOS releases.
 
 The DMG contains a universal app for Apple silicon and Intel Macs. The build uses an ad hoc signature and is not notarized. To set its version, run `DAWPRESENCE_VERSION=1.2.3 ./build-dmg.sh`.
 
