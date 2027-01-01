@@ -28,8 +28,8 @@ jobs:
             fi
           fi
           DAWPRESENCE_VERSION="$version" ./macOS/build-dmg.sh
-          lipo -verify_arch arm64 macOS/build/DAWPresence.app/Contents/MacOS/DAWPresence
-          lipo -verify_arch x86_64 macOS/build/DAWPresence.app/Contents/MacOS/DAWPresence
+          architectures="$(lipo -archs macOS/build/DAWPresence.app/Contents/MacOS/DAWPresence)"
+          [[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]]
           (cd macOS/build && shasum -a 256 DAWPresence-macOS.dmg > DAWPresence-macOS.dmg.sha256)
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
